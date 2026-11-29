@@ -62,6 +62,14 @@ Na tych samych pozycjach porównujemy ciągłe wyniki ekspertów przed wyborem t
 
 Dla każdej kandydackiej pary grup rozwiązujemy przypisanie 16 × 16 ekspertów, potem przypisanie 8 × 8 grup. Porównujemy mapy uzyskane z samego routingu, z samych wyjść i z obu sygnałów. Wagi sygnałów wybieramy na walidacji. Z ekspertem przenosimy jego wiersz routera i expert_bias. Eksperta współdzielonego porównujemy z jego odpowiednikiem oddzielnie.
 
+### Porównanie z dopasowaniem w przestrzeni wag
+
+Algorytm 1 Tran i in. wyznacza dwie konkurencyjne mapy kolejności ekspertów. Pierwszą buduje z odległości parametrów routera, drugą z odległości macierzy Grama ekspertów. Następnie dopasowuje neurony wewnątrz wybranych par. Eksperyment WikiText-103 wykorzystuje bazowy checkpoint i osobne dostrajanie MoE. W Poziomkach najpierw wyrażamy wagi w oszacowanej wspólnej bazie rezydualnej. [Artykuł, sekcje 5.2–5.3](https://arxiv.org/pdf/2509.11348v2) · [Kod referencyjny dla WikiText-103](https://github.com/MLResearchX/lmc-moe/blob/402e77b707e137deee05a3599f84fa19a83ff8d2/src/wikitext103/expert_matching.py)
+
+W routerze Poziomki używamy surowych wag po wchłonięciu mnożnika RMSNorm. Centrowanie stosowane przez autorów wykorzystuje symetrię softmaksu. Poziomka używa sigmoidy i dodaje expert_bias po sigmoidzie. Bias dołączamy do cech kosztu i permutujemy z ekspertem. Dla SwiGLU liczymy osobne macierze Grama w osiach rezydualnych dla gate, up i down. Pilot rzutuje te osie na wspólną podprzestrzeń rzędu 32. Rozwiązujemy oba przypisania z ograniczeniem grupowym 8 × 16.
+
+Porównujemy mapy wagowe z mapami wyznaczonymi z aktywacji. Raportujemy wiersze macierzy kosztu nierozróżniające kandydatów, stabilność względem rzędu projekcji i wyboru bazy oraz zgodność funkcji ekspertów na oddzielnych dokumentach. W etapie dopasowania neuronów porównamy korelacje aktywacji z jednym wspólnym przypisaniem dla wierszy gate i up oraz kolumn down opartym na sumie iloczynów skalarnych wag. [Referencyjna implementacja dopasowania osi](https://github.com/MLResearchX/lmc-moe/blob/402e77b707e137deee05a3599f84fa19a83ff8d2/src/weight_matching.py)
+
 ### Obciążenie ekspertów na naturalnych stanach
 
 Dla każdego modelu i każdej warstwy MoE liczymy wystąpienia poszczególnych identyfikatorów w rzeczywistym wyjściu top-k. Jednostką pracy jest wykonanie eksperta dla jednego tokenu. Kontrolujemy sumę N × k dla N tokenów. Przy równomiernym podziale każdy ze 128 ekspertów otrzymuje średnio N × k / 128 przypisań. Raport zawiera pełny histogram, współczynnik zmienności, stosunek maksimum do średniej i liczbę ekspertów bez przypisań. Ekspert współdzielony obsługuje wszystkie tokeny i ma osobny licznik. Dla porównywalności oba modele czytają te same okna bez paddingu.

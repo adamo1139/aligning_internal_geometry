@@ -45,3 +45,25 @@ Zasady wyboru GPU są takie same jak dla pilota. Procesy rozdzielają okna międ
 Na RTX 5080 zmierzyliśmy 4278 tokenów z plików tekst1.txt, tekst2.txt i tekst3.txt w 10 oknach o długości do 512. W warstwach 6 i 9 alfy wszystkie tokeny wybrały te same cztery identyfikatory w obrębie danej warstwy. W Bazie największa liczba ekspertów bez przypisań wyniosła 64 w warstwie 4. Wnioski dotyczą tej próbki. Pełne liczniki i skróty plików wejściowych są w [raporcie JSON](results/expert_load_pilot.json).
 
 ![Rozkład liczby przypisań do ekspertów względem średniej każdej warstwy](results/expert_load_pilot.png)
+
+### Pomiar na 1000 polskich tekstach
+
+Oba modele przetworzyły 1000 identycznych okien po 512 tokenów na RTX 5080, w partiach po 4. Każde okno pochodzi z innej pierwszej niepustej odpowiedzi asystenta w v12_validation/chunk_00000.parquet. Losujemy rekordy i początek pełnego okna z ziarnem 37, sprawdzamy zgodność tokenów po dekodowaniu, unikalność rekordu, tekstu i okna oraz wynik detekcji polskiego w oknie (langdetect, próg 0,99). Dobór obejmuje odpowiedzi mające przynajmniej 512 tokenów. [Manifest](results/pl1000_manifest.json) · [Liczniki ekspertów](results/expert_load_pl1000.json)
+
+```bash
+python sample_polish.py ../v12_validation/chunk_00000.parquet /sciezka/do/modeli/Poziomka-Baza-2026-09-05/tokenizer.json /tmp/pl1000
+python expert_load.py /sciezka/do/modeli /tmp/pl1000/*.txt --gpus 0 --one-full-window --batch-size 4 > expert_load_pl1000.json
+```
+
+Sampler wymaga dodatkowo pyarrow i langdetect. W warstwach 6 i 9 alfy wszyscy czterej eksperci o ID 0–3 dostali po 512 000 tokenów, a pozostali po zero. W warstwie 1 alfy liczba ekspertów bez wywołań spadła z 61 na trzech tekstach do 2 na tej próbce. W Bazie maksymalnie 48 ekspertów pozostało bez wywołań w jednej warstwie (warstwy 4 i 8).
+
+![Rozkład pracy w 15 warstwach MoE obu modeli na 1000 dokumentach](results/expert_load_pl1000.png)
+
+## Dopasowanie ekspertów według wag
+
+`weight_baseline.py` wyznacza dwie mapy alfa → Baza metodą opisaną w planie, adaptując algorytm Tran i in. Wykorzystuje implementację CPU i numeryczne porównanie kosztów w float64. Pilot używa wstępnej bazy z embeddingów i wspólnego rzutu rzędu 32 dla macierzy Grama. Skrypt wypisuje mapy kandydackie, odsetek jednakowych przypisań i liczbę wierszy kosztu stałych w precyzji obliczeń. W takich wierszach wybór pary wynika z ograniczeń lub rozstrzygnięcia remisu. W warstwie 1 alfy dotyczy to wszystkich 128 wierszy kosztu routera. [Mapy dla warstw 1, 2, 6 i 9](results/weight_maps_embedding_r32.json)
+
+```bash
+OPENBLAS_NUM_THREADS=2 python weight_baseline.py /sciezka/do/modeli --layers 1 2 6 9
+python -m unittest test_weight_baseline
+```

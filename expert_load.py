@@ -3,6 +3,8 @@ import argparse
 import hashlib
 import json
 import os
+import sys
+from itertools import groupby, islice
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 from pathlib import Path
@@ -22,7 +24,13 @@ def summarize(counts, tokens, k):
                 unused=int((counts == 0).sum()), busiest_expert=int(counts.argmax()))
 
 
-def measure(directory, windows, device):
+def batches(windows, batch_size):
+    for _, group in groupby(windows, key=len):
+        while batch := list(islice(group, batch_size)):
+            yield batch
+
+
+def measure(directory, windows, device, batch_size):
     import torch
     from transformers import AutoModelForCausalLM
 
@@ -38,23 +46,27 @@ def measure(directory, windows, device):
     layers = range(cfg.first_k_dense_replace, cfg.num_hidden_layers)
     counts = np.zeros((len(layers), cfg.num_experts), dtype=np.int64)
     with torch.inference_mode():
-        for window in windows:
-            ids = torch.tensor([window], device=device)
+        processed = 0
+        for batch in batches(windows, batch_size):
+            ids = torch.tensor(batch, device=device)
             result = model(ids, output_router_logits=True, use_cache=False)
             if not torch.isfinite(result.last_hidden_state).all():
                 raise ValueError(f"Nonfinite contextual states in {directory.name}")
             for row, (_, selected) in zip(counts, result.router_logits, strict=True):
-                if selected.shape != (1, len(window), cfg.num_experts_per_tok):
+                if selected.shape != (*ids.shape, cfg.num_experts_per_tok):
                     raise ValueError(f"Unexpected routing shape {selected.shape}")
                 row += torch.bincount(selected.flatten(), minlength=cfg.num_experts).cpu().numpy()
             del result
+            processed += len(batch)
+            if processed % 100 < len(batch) or processed == len(windows):
+                print(f"{directory.name}: {processed}/{len(windows)}", file=sys.stderr, flush=True)
     return counts
 
 
-def worker(uuid, root, windows):
+def worker(uuid, root, windows, batch_size):
     os.environ["CUDA_VISIBLE_DEVICES"] = uuid
     os.environ["USE_TF"] = "0"
-    return {name: measure(root / name, windows, "cuda:0") for name in MODELS}
+    return {name: measure(root / name, windows, "cuda:0", batch_size) for name in MODELS}
 
 
 def main():
@@ -65,7 +77,12 @@ def main():
     parser.add_argument("texts", nargs="+", type=Path, help="One UTF-8 document per file")
     parser.add_argument("--gpus", nargs="+", type=int, required=True, help="Physical nvidia-smi indices")
     parser.add_argument("--window", type=int, default=512, help="Reset context at this many tokens")
+    parser.add_argument("--batch-size", type=int, default=1, help="Group equal-length windows without padding")
+    parser.add_argument("--one-full-window", action="store_true",
+                        help="Require every input file to encode to exactly one full window")
     args = parser.parse_args()
+    if args.batch_size < 1:
+        parser.error("Batch size must be positive")
     configs = {name: json.loads((args.root / name / "config.json").read_text()) for name in MODELS}
     if not 1 <= args.window <= min(c["max_position_embeddings"] for c in configs.values()):
         parser.error("Window must fit both models")
@@ -79,17 +96,19 @@ def main():
     for path in args.texts:
         raw = path.read_bytes()
         ids = tokenizer.encode(raw.decode("utf-8"), add_special_tokens=False).ids
+        if args.one_full_window and len(ids) != args.window:
+            parser.error(f"{path} has {len(ids)} tokens, expected {args.window}")
         windows.extend(ids[i:i+args.window] for i in range(0, len(ids), args.window))
         documents.append(dict(file=path.name, sha256=hashlib.sha256(raw).hexdigest(), tokens=len(ids)))
     if not windows:
         parser.error("Corpus has no tokens")
     uuids = selected_gpus(args.gpus)[:len(windows)]
     with ProcessPoolExecutor(len(uuids), mp_context=get_context("spawn")) as pool:
-        futures = [pool.submit(worker, uuid, args.root, windows[i::len(uuids)])
+        futures = [pool.submit(worker, uuid, args.root, windows[i::len(uuids)], args.batch_size)
                    for i, uuid in enumerate(uuids)]
         partials = [future.result() for future in futures]
     tokens = sum(map(len, windows))
-    report = dict(documents=documents, tokens=tokens, window_size=args.window, windows=len(windows), models={})
+    report = dict(batch_size=args.batch_size, documents=documents, tokens=tokens, window_size=args.window, windows=len(windows), models={})
     for name, cfg in configs.items():
         counts = sum(part[name] for part in partials)
         k = cfg["num_experts_per_tok"]
