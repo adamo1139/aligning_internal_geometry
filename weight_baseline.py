@@ -7,7 +7,7 @@ import numpy as np
 from safetensors import safe_open
 from scipy.spatial.distance import cdist
 
-from pilot import MODELS, group_assignment
+from pilot import MODELS, REPAIRED_MODELS, group_assignment
 from probe_embeddings import load_rows
 
 
@@ -45,16 +45,18 @@ def main():
     parser.add_argument("--layers", type=int, nargs="+", default=[2], choices=range(1, 16))
     parser.add_argument("--rank", type=int, default=32, choices=range(1, 2049), metavar="R")
     parser.add_argument("--seed", type=int, default=37)
+    parser.add_argument("--repaired", action="store_true", help="Use the repaired checkpoint pair")
     args = parser.parse_args()
+    models = REPAIRED_MODELS if args.repaired else MODELS
     rng = np.random.default_rng(args.seed)
-    base, alpha = (args.root / name for name in MODELS)
+    base, alpha = (args.root / name for name in models)
     ids = rng.permutation(np.arange(256, 32000))[:8192]
     cross = load_rows(alpha, ids).T @ load_rows(base, ids)
     u, _, vt = np.linalg.svd(cross, full_matrices=False)
     rotation = u @ vt
     identity = np.eye(len(rotation), dtype=np.float32)
     sketch, _ = np.linalg.qr(rng.normal(size=(len(rotation), args.rank)).astype(np.float32))
-    report = dict(seed=args.seed, rank=args.rank, direction="alpha_index_to_base_index",
+    report = dict(models=models, seed=args.seed, rank=args.rank, direction="alpha_index_to_base_index",
                   residual_basis="embedding_procrustes_8192", layers={})
     for layer in args.layers:
         left, left_grams, groups = layer_features(alpha, layer, rotation, sketch)

@@ -2,6 +2,8 @@
 
 Eksperyment mierzy zgodność wewnętrznych reprezentacji dwóch niezależnie trenowanych modeli Poziomka i wyznacza transformacje zachowujące funkcję modelu. [Plan eksperymentu](PLAN.md) opisuje pomiary, kontrole i budżet do 1000 GPU-h RTX 3090 Ti.
 
+Aktualna para pomiarowa to `Poziomka-Baza-2026-09-05-routing-fixed` i `poziomka_5_2309_4_iter35200-alpha-router-repaired`. W skryptach `expert_load.py`, `pilot.py`, `probe_embeddings.py` i `weight_baseline.py` wybiera ją opcja `--repaired`. Wyniki opisujące stały wybór ekspertów 0–3 dotyczą oryginalnego eksportu alfy. [Porównanie naprawionych eksportów](#pomiary-po-naprawie-routerów)
+
 Pierwszy pomiar porównuje dopasowanie embeddingów przy użyciu permutacji, permutacji ze znakami i ortogonalnego przekształcenia Procrustesa. Skrypt wymaga Pythona, NumPy i SciPy. Argument wskazuje katalog zawierający oba checkpointy w podkatalogach o nazwach podanych w planie.
 
 ```bash
@@ -77,3 +79,32 @@ Na 512 000 tokenów w warstwach 6 i 9 alfy eksperci 0–3 każdy dostawali stale
 ![Wagi ekspertów dla pojedynczego tokenu oraz średnie warunkowe w każdej warstwie](results/router_weights_pl1000.png)
 
 Wykres można odtworzyć poleceniem `python plot_router_weights.py results/router_weights_pl1000.json results/router_weights_pl1000.png`.
+
+## Pomiary po naprawie routerów
+
+Wszystkie cztery eksporty oceniono na jednej RTX 5080 w BF16, na tych samych 1000 oknach polskojęzycznych odpowiedzi, po 512 tokenów, w partiach po 4. Każde okno wnosi 512 pozycji routingu i 511 predykcji następnego tokenu. Sprawdzono zgodność skrótów dokumentów oraz wszystkich liczników pierwotnego przebiegu. NLL to średnia strata w natach na przewidywany token; PPL = exp(NLL).
+
+| Model | NLL przed → po | PPL przed → po | Okna z niższą stratą po naprawie |
+|---|---:|---:|---:|
+| Alfa | 3,137865 → 2,711370 | 23,0546 → 15,0499 | 919 / 1000 |
+| Baza | 2,195405 → 2,196581 | 8,9836 → 8,9942 | 404 / 1000 |
+
+Przedziały 95% dla zmiany NLL (po minus przed) uzyskano z 5000 sparowanych losowań całych dokumentów ze zwracaniem, z ziarnem 37. Dla alfy przedział wynosi [−0,45144; −0,39997], a dla Bazy [+0,00085; +0,00149]. Wynik Bazy dotyczy zmiany sumy dwóch wyników na sumę szesnastu podczas wyboru grup. [Porównanie jakości](results/repair_quality_comparison.json) · [Wyniki obu nowych eksportów](results/repaired_pl1000.json)
+
+| Warstwa z odzyskanym routerem alfy | Eksperci z co najmniej jednym przypisaniem przed → po (ze 128) |
+|---|---:|
+| 1 | 126 → 62 |
+| 5 | 126 → 43 |
+| 6 | 4 → 49 |
+| 9 | 4 → 62 |
+| 10 | 128 → 68 |
+| 14 | 128 → 123 |
+
+W naprawionej alfie w warstwie 6 każdy z czterech najczęstszych ekspertów (11, 51, 6, 48) dostał 94–96% tokenów. Dawna stała czwórka 0–3 nie dostała żadnego przypisania w warstwach 6 ani 9. W obu poprawionych eksportach na każdej pozycji i w każdej warstwie suma wag była zgodna ze skalą 2,5 w tolerancji pomiaru. [Porównanie obciążenia](results/repair_load_comparison.png) · [Wagi poprawionych routerów](results/repaired_router_weights.png)
+
+Kontrole komponentów w FP32 na CPU odzyskały wszystkie zasadzone permutacje w warstwach MoE 1, 2, 5, 6, 9, 10 i 14 obu eksportów. We wszystkich badanych routerach zbiory wybranych ekspertów były zgodne po cofnięciu permutacji. W dopasowaniu parametrów alfy do Bazy koszt routera warstwy 1 ma teraz 0 stałych wierszy (wcześniej 128). Nadal trzeba zweryfikować funkcjonalną jakość przypisań. Pomiar na embeddingach dał ponownie cosinus 0,37651 po Procrustesie. [Kontrole](results/repaired_controls.json) · [Mapy z wag](results/repaired_weight_maps.json)
+
+```bash
+python expert_load.py /sciezka/do/modeli /tmp/pl1000/*.txt --gpus 0 --one-full-window --batch-size 4 --score-text --router-weights --repaired > repaired.json
+python expert_load.py /sciezka/do/modeli /tmp/pl1000/*.txt --gpus 0 --one-full-window --batch-size 4 --score-text > original.json
+```

@@ -15,6 +15,7 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 MODELS = ("Poziomka-Baza-2026-09-05", "poziomka_5_2309_4_iter35200-alpha")
+REPAIRED_MODELS = (MODELS[0] + "-routing-fixed", MODELS[1] + "-router-repaired")
 COMPONENTS = ("dense", "router", "expert", "shared")
 
 
@@ -58,11 +59,11 @@ def standardized(x):
     return F.normalize(x - x.mean(dim=0), dim=0)
 
 
-def routing(scores, config):
+def routing(scores, config, group_score_k=2):
     import torch
     groups = config["n_group"]
     grouped = scores.reshape(len(scores), groups, -1)
-    group_scores = grouped.topk(2).values.sum(dim=-1)
+    group_scores = grouped.topk(group_score_k).values.sum(dim=-1)
     group_k = config["topk_group"]
     group_order = group_scores.sort(descending=True).values
     group_margin = group_order[:, group_k - 1] - group_order[:, group_k]
@@ -123,8 +124,11 @@ def pilot_task(directory, component, device, args):
             a = F.linear(x * gamma, w).sigmoid() + bias
             b = F.linear(x_rot, ((w * gamma) @ rotation)[perm]).sigmoid() + bias[perm]
             perm_device = torch.as_tensor(perm, device=device)
-            original, tied_groups, tied_experts = routing(a, cfg)
-            transformed_ids, _, _ = routing(b, cfg)
+            group_score_k = 2
+            if directory.name == REPAIRED_MODELS[0]:
+                group_score_k = cfg["num_experts_per_tok"] // cfg["topk_group"]
+            original, tied_groups, tied_experts = routing(a, cfg, group_score_k)
+            transformed_ids, _, _ = routing(b, cfg, group_score_k)
             active_a = original.sort().values
             active_b = perm_device[transformed_ids].sort().values
             diagnostics = dict(weight_abs_max=w.abs().max().item(),
@@ -181,7 +185,8 @@ def main():
     devices = parser.add_mutually_exclusive_group(required=True)
     devices.add_argument("--gpus", type=int, nargs="+", metavar="N", help="Physical nvidia-smi indices")
     devices.add_argument("--cpu", action="store_true")
-    parser.add_argument("--model", choices=MODELS, help="Default: run both checkpoints")
+    parser.add_argument("--model", choices=MODELS + REPAIRED_MODELS, help="Default: run both checkpoints")
+    parser.add_argument("--repaired", action="store_true", help="Use the repaired checkpoint pair")
     parser.add_argument("--fit", type=int, default=256)
     parser.add_argument("--heldout", type=int, default=128)
     parser.add_argument("--layer", type=int, default=1, choices=range(1, 16))
@@ -193,7 +198,12 @@ def main():
         parser.error("Invalid sample size or CPU thread count")
     if args.gpus and len(args.gpus) > 8:
         parser.error("Use 1 to 8 GPUs")
-    jobs = [(m, part) for m in ([args.model] if args.model else MODELS) for part in COMPONENTS]
+    models = REPAIRED_MODELS if args.repaired else MODELS
+    if args.model:
+        if args.repaired and args.model not in REPAIRED_MODELS:
+            parser.error("--repaired conflicts with the selected original model")
+        models = (args.model,)
+    jobs = [(m, part) for m in models for part in COMPONENTS]
     uuids = selected_gpus(args.gpus) if args.gpus else [None]
     uuids = uuids[:len(jobs)]
     with ProcessPoolExecutor(len(uuids), mp_context=get_context("spawn")) as pool:

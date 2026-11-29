@@ -8,6 +8,9 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 
+from pilot import MODELS, REPAIRED_MODELS
+
+
 def load_rows(directory, ids):
     path, = directory.glob("*.safetensors")
     with path.open("rb") as stream:
@@ -24,10 +27,12 @@ def load_rows(directory, ids):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
+    parser.add_argument("--repaired", action="store_true", help="Use the repaired checkpoint pair")
     args = parser.parse_args()
+    models = REPAIRED_MODELS if args.repaired else MODELS
     ids = np.random.default_rng(37).permutation(np.arange(256, 32000))[:10240]
-    base = load_rows(args.root / "Poziomka-Baza-2026-09-05", ids)
-    alpha = load_rows(args.root / "poziomka_5_2309_4_iter35200-alpha", ids)
+    base = load_rows(args.root / models[0], ids)
+    alpha = load_rows(args.root / models[1], ids)
     cross = alpha[:8192].T @ base[:8192]
     u, _, vt = np.linalg.svd(cross, full_matrices=False)
     reference = base[8192:]

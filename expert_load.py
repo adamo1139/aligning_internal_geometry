@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from pilot import MODELS, selected_gpus
+from pilot import MODELS, REPAIRED_MODELS, selected_gpus
 
 
 def summarize(counts, tokens, k):
@@ -30,7 +30,7 @@ def batches(windows, batch_size):
             yield batch
 
 
-def measure(directory, windows, device, batch_size, router_weights=False):
+def measure(directory, windows, device, batch_size, router_weights=False, score_text=False):
     import torch
     from transformers import AutoModelForCausalLM
 
@@ -41,6 +41,8 @@ def measure(directory, windows, device, batch_size, router_weights=False):
     if any(loading.get(key) for key in ("missing_keys", "unexpected_keys", "mismatched_keys", "error_msgs")):
         raise ValueError(f"Incomplete checkpoint load: {loading}")
     model = lm.model.eval().to(device)
+    head = lm.lm_head.eval().to(device) if score_text else None
+    window_losses = []
     del lm
     cfg = model.config
     layers = range(cfg.first_k_dense_replace, cfg.num_hidden_layers)
@@ -87,19 +89,27 @@ def measure(directory, windows, device, batch_size, router_weights=False):
                 if selected.shape != (*ids.shape, cfg.num_experts_per_tok):
                     raise ValueError(f"Unexpected routing shape {selected.shape}")
                 row += torch.bincount(selected.flatten(), minlength=cfg.num_experts).cpu().numpy()
+            if head is not None:
+                logits = head(result.last_hidden_state[:, :-1]).float()
+                losses = torch.nn.functional.cross_entropy(
+                    logits.flatten(0, 1), ids[:, 1:].reshape(-1), reduction="none"
+                ).view(ids.shape[0], ids.shape[1] - 1)
+                window_losses.extend(losses.double().sum(dim=1).tolist())
+                del logits, losses
             del result
             processed += len(batch)
             if processed % 100 < len(batch) or processed == len(windows):
                 print(f"{directory.name}: {processed}/{len(windows)}", file=sys.stderr, flush=True)
     for handle in handles:
         handle.remove()
-    return dict(counts=counts, mass=mass, squares=squares, zero=zero_mass, examples=examples)
+    return dict(counts=counts, mass=mass, squares=squares, zero=zero_mass,
+                examples=examples, window_losses=window_losses)
 
 
-def worker(uuid, root, windows, batch_size, router_weights):
+def worker(uuid, root, windows, batch_size, router_weights, score_text, models):
     os.environ["CUDA_VISIBLE_DEVICES"] = uuid
     os.environ["USE_TF"] = "0"
-    return {name: measure(root / name, windows, "cuda:0", batch_size, router_weights) for name in MODELS}
+    return {name: measure(root / name, windows, "cuda:0", batch_size, router_weights, score_text) for name in models}
 
 
 def main():
@@ -114,15 +124,18 @@ def main():
     parser.add_argument("--one-full-window", action="store_true",
                         help="Require every input file to encode to exactly one full window")
     parser.add_argument("--router-weights", action="store_true", help="Measure the native post-scaling routing coefficients")
+    parser.add_argument("--score-text", action="store_true", help="Score next tokens within each window")
+    parser.add_argument("--repaired", action="store_true", help="Use the repaired checkpoint pair")
     args = parser.parse_args()
+    models = REPAIRED_MODELS if args.repaired else MODELS
     if args.batch_size < 1:
         parser.error("Batch size must be positive")
-    configs = {name: json.loads((args.root / name / "config.json").read_text()) for name in MODELS}
+    configs = {name: json.loads((args.root / name / "config.json").read_text()) for name in models}
     if not 1 <= args.window <= min(c["max_position_embeddings"] for c in configs.values()):
         parser.error("Window must fit both models")
     if not 1 <= len(args.gpus) <= 8:
         parser.error("Select 1 to 8 GPUs")
-    tokenizers = [args.root / name / "tokenizer.json" for name in MODELS]
+    tokenizers = [args.root / name / "tokenizer.json" for name in models]
     if tokenizers[0].read_bytes() != tokenizers[1].read_bytes():
         raise ValueError("Paired input requires identical tokenizers")
     tokenizer = Tokenizer.from_file(str(tokenizers[0]))
@@ -138,7 +151,8 @@ def main():
         parser.error("Corpus has no tokens")
     uuids = selected_gpus(args.gpus)[:len(windows)]
     with ProcessPoolExecutor(len(uuids), mp_context=get_context("spawn")) as pool:
-        futures = [pool.submit(worker, uuid, args.root, windows[i::len(uuids)], args.batch_size, args.router_weights)
+        futures = [pool.submit(worker, uuid, args.root, windows[i::len(uuids)],
+                               args.batch_size, args.router_weights, args.score_text, models)
                    for i, uuid in enumerate(uuids)]
         partials = [future.result() for future in futures]
     tokens = sum(map(len, windows))
@@ -149,6 +163,16 @@ def main():
         report["models"][name] = dict(top_k=k, shared_tokens_per_expert_per_moe_layer=tokens,
                                      layers={str(i): summarize(row, tokens, k)
                                              for i, row in enumerate(counts, cfg["first_k_dense_replace"])})
+        if args.score_text:
+            losses = np.empty(len(windows))
+            for index, part in enumerate(partials):
+                losses[index::len(partials)] = part[name]["window_losses"]
+            targets = tokens - len(windows)
+            if targets <= 0:
+                parser.error("No next-token targets")
+            nll = float(losses.sum() / targets)
+            report["models"][name]["quality"] = dict(targets=targets, nll=nll, ppl=float(np.exp(nll)),
+                                                     window_nll_sums=losses.tolist())
         if args.router_weights:
             model_stats = report["models"][name]
             model_stats["routed_scaling_factor"] = cfg["routed_scaling_factor"]
