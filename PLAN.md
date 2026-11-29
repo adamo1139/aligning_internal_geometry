@@ -62,6 +62,10 @@ Na tych samych pozycjach porównujemy ciągłe wyniki ekspertów przed wyborem t
 
 Dla każdej kandydackiej pary grup rozwiązujemy przypisanie 16 × 16 ekspertów, potem przypisanie 8 × 8 grup. Porównujemy mapy uzyskane z samego routingu, z samych wyjść i z obu sygnałów. Wagi sygnałów wybieramy na walidacji. Z ekspertem przenosimy jego wiersz routera i expert_bias. Eksperta współdzielonego porównujemy z jego odpowiednikiem oddzielnie.
 
+### Obciążenie ekspertów na naturalnych stanach
+
+Dla każdego modelu i każdej warstwy MoE liczymy wystąpienia poszczególnych identyfikatorów w rzeczywistym wyjściu top-k. Jednostką pracy jest wykonanie eksperta dla jednego tokenu. Kontrolujemy sumę N × k dla N tokenów. Przy równomiernym podziale każdy ze 128 ekspertów otrzymuje średnio N × k / 128 przypisań. Raport zawiera pełny histogram, współczynnik zmienności, stosunek maksimum do średniej i liczbę ekspertów bez przypisań. Ekspert współdzielony obsługuje wszystkie tokeny i ma osobny licznik. Dla porównywalności oba modele czytają te same okna bez paddingu.
+
 ### Neurony SwiGLU
 
 W każdej sparowanej parze ekspertów porównujemy aktywacje SiLU(gate(x)) · up(x) i wkład neuronu przez odpowiadającą mu kolumnę down_proj. Rozwiązujemy przypisanie 320 × 320 algorytmem węgierskim. Ta sama permutacja obejmuje wiersze gate_proj i up_proj oraz kolumny down_proj. Osobne mapy wyznaczamy dla ekspertów współdzielonych i 2048 neuronów gęstego MLP w pierwszym bloku.

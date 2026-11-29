@@ -29,3 +29,19 @@ Raport JSON trafia na stdout. Kod zakończenia 1 z kompletnym raportem oznacza n
 Przy seed 37, 256 tokenach do dopasowania i 128 odłożonych procedura odzyskała wszystkie wylosowane permutacje w obu modelach dla prób z warstwami MoE 1 i 2. Względny błąd wyjść badanych SwiGLU był poniżej 1,5 × 10⁻⁶. Router Bazy zachował zestaw ekspertów dla wszystkich prób w obu warstwach, a router alfy w warstwie 2 również osiągnął pełną zgodność.
 
 W warstwie 1 alfy po cofnięciu permutacji wartości selekcji były identyczne, lecz zestaw ekspertów zgadzał się tylko w 45 z 384 pozycji. Remis wystąpił na granicy wyboru grup w 384 pozycjach, a na granicy wyboru ekspertów w 383. Maksimum modułu wagi tego routera w lokalnym pliku wynosi około 1,06 × 10³⁷. Dla tej warstwy kontrola równoważności routingu kończy się błędem. Wpływ remisów na naturalnych stanach kontekstowych wymaga osobnego pomiaru.
+
+## Rozkład pracy ekspertów
+
+`expert_load.py` wykonuje pełny przebieg dekodera i odczytuje identyfikatory ekspertów użytych przez natywny router na każdej pozycji. Przyjmuje lokalne checkpointy z ich kodem modelu, bibliotekę Transformers oraz jeden lub więcej dokumentów UTF-8. Każdy dokument jest tokenizowany osobno i dzielony na kolejne okna bez paddingu i dodatkowych tokenów specjalnych. Domyślna długość okna to 512. Każde okno zaczyna nowy kontekst.
+
+```bash
+python expert_load.py /sciezka/do/modeli tekst1.txt tekst2.txt --gpus 0 > expert_load.json
+```
+
+Zasady wyboru GPU są takie same jak dla pilota. Procesy rozdzielają okna między karty i sumują surowe liczniki przed obliczeniem miar. JSON zawiera skróty dokumentów, liczbę tokenów i pełny histogram 128 ekspertów w każdej warstwie MoE. Indeks w tablicy `counts` jest identyfikatorem eksperta. `cv` to odchylenie standardowe liczników podzielone przez średnią (0 przy równym obciążeniu). `peak_over_mean` to stosunek obciążenia najbardziej zajętego eksperta do średniej (1 przy równym obciążeniu). `unused` oznacza ekspertów bez wywołań w danej próbce. Ekspert współdzielony wykonuje jedno przypisanie na token w każdej warstwie MoE i jest raportowany osobno. Warstwa 0 zawiera gęsty MLP.
+
+### Wynik dla trzech lokalnych tekstów
+
+Na RTX 5080 zmierzyliśmy 4278 tokenów z plików tekst1.txt, tekst2.txt i tekst3.txt w 10 oknach o długości do 512. W warstwach 6 i 9 alfy wszystkie tokeny wybrały te same cztery identyfikatory w obrębie danej warstwy. W Bazie największa liczba ekspertów bez przypisań wyniosła 64 w warstwie 4. Wnioski dotyczą tej próbki. Pełne liczniki i skróty plików wejściowych są w [raporcie JSON](results/expert_load_pilot.json).
+
+![Rozkład liczby przypisań do ekspertów względem średniej każdej warstwy](results/expert_load_pilot.png)
