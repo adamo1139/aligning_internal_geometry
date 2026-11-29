@@ -67,3 +67,13 @@ Sampler wymaga dodatkowo pyarrow i langdetect. W warstwach 6 i 9 alfy wszyscy cz
 OPENBLAS_NUM_THREADS=2 python weight_baseline.py /sciezka/do/modeli --layers 1 2 6 9
 python -m unittest test_weight_baseline
 ```
+
+### Wagi nadawane ekspertom przez router
+
+Opcja `--router-weights` zbiera współczynniki z wyjścia bramki po selekcji, normalizacji i skalowaniu. Każda warstwa ma 128 średnich warunkowych `mean_when_selected`, ich odchylenia `std_when_selected` i średnie ze wszystkich tokenów `mean_per_token` (waga zero przy pominięciu eksperta). Wartość null w średniej warunkowej oznacza brak wywołań. Pole `example` zawiera rzeczywiste pary ID–waga dla jednej pozycji pierwszego okna, wspólnej dla obu modeli. Wagi mnożą wektor wyjściowy danego MLP. Wielkość ważonego wektora zależy również od samego MLP.
+
+Na 512 000 tokenów w warstwach 6 i 9 alfy eksperci 0–3 każdy dostawali stale 0,625. W warstwie 6 Bazy na tokenie „nego” (ID 428, pozycja 127 w pierwszym oknie) dwaj eksperci tej samej grupy dostali odpowiednio 0,980117 (ID 75) i 0,000084 (ID 66). W warstwie 14 alfy na trzech pozycjach wszystkie cztery zwrócone wagi wyniosły zero. [Pełny raport](results/router_weights_pl1000.json)
+
+![Wagi ekspertów dla pojedynczego tokenu oraz średnie warunkowe w każdej warstwie](results/router_weights_pl1000.png)
+
+Wykres można odtworzyć poleceniem `python plot_router_weights.py results/router_weights_pl1000.json results/router_weights_pl1000.png`.

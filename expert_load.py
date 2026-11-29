@@ -30,7 +30,7 @@ def batches(windows, batch_size):
             yield batch
 
 
-def measure(directory, windows, device, batch_size):
+def measure(directory, windows, device, batch_size, router_weights=False):
     import torch
     from transformers import AutoModelForCausalLM
 
@@ -45,6 +45,37 @@ def measure(directory, windows, device, batch_size):
     cfg = model.config
     layers = range(cfg.first_k_dense_replace, cfg.num_hidden_layers)
     counts = np.zeros((len(layers), cfg.num_experts), dtype=np.int64)
+    mass = np.zeros_like(counts, dtype=np.float64)
+    squares = np.zeros_like(mass)
+    zero_mass = np.zeros(len(layers), dtype=np.int64)
+    examples = {}
+    handles = []
+
+    def observer(layer):
+        row = layer - layers.start
+
+        def observe(module, inputs, output):
+            indices, weights, _ = output
+            idx = indices.flatten().cpu().numpy()
+            w = weights.cpu().numpy().astype(np.float64)
+            totals = w.sum(axis=1)
+            zero = totals == 0
+            if not np.isfinite(w).all() or (w < 0).any() or not np.allclose(
+                totals[~zero], cfg.routed_scaling_factor, rtol=1e-5
+            ):
+                raise ValueError(f"Invalid routing weights in {directory.name} layer {layer}")
+            zero_mass[row] += zero.sum()
+            mass[row] += np.bincount(idx, weights=w.ravel(), minlength=cfg.num_experts)
+            squares[row] += np.bincount(idx, weights=np.square(w).ravel(), minlength=cfg.num_experts)
+            if layer not in examples:
+                pos = min(127, len(windows[0]) - 1)
+                examples[layer] = dict(position=pos, token_id=windows[0][pos],
+                                       experts=indices[pos].tolist(), weights=w[pos].tolist())
+        return observe
+
+    if router_weights:
+        for layer in layers:
+            handles.append(model.layers[layer].mlp.gate.register_forward_hook(observer(layer)))
     with torch.inference_mode():
         processed = 0
         for batch in batches(windows, batch_size):
@@ -60,13 +91,15 @@ def measure(directory, windows, device, batch_size):
             processed += len(batch)
             if processed % 100 < len(batch) or processed == len(windows):
                 print(f"{directory.name}: {processed}/{len(windows)}", file=sys.stderr, flush=True)
-    return counts
+    for handle in handles:
+        handle.remove()
+    return dict(counts=counts, mass=mass, squares=squares, zero=zero_mass, examples=examples)
 
 
-def worker(uuid, root, windows, batch_size):
+def worker(uuid, root, windows, batch_size, router_weights):
     os.environ["CUDA_VISIBLE_DEVICES"] = uuid
     os.environ["USE_TF"] = "0"
-    return {name: measure(root / name, windows, "cuda:0", batch_size) for name in MODELS}
+    return {name: measure(root / name, windows, "cuda:0", batch_size, router_weights) for name in MODELS}
 
 
 def main():
@@ -80,6 +113,7 @@ def main():
     parser.add_argument("--batch-size", type=int, default=1, help="Group equal-length windows without padding")
     parser.add_argument("--one-full-window", action="store_true",
                         help="Require every input file to encode to exactly one full window")
+    parser.add_argument("--router-weights", action="store_true", help="Measure the native post-scaling routing coefficients")
     args = parser.parse_args()
     if args.batch_size < 1:
         parser.error("Batch size must be positive")
@@ -104,17 +138,34 @@ def main():
         parser.error("Corpus has no tokens")
     uuids = selected_gpus(args.gpus)[:len(windows)]
     with ProcessPoolExecutor(len(uuids), mp_context=get_context("spawn")) as pool:
-        futures = [pool.submit(worker, uuid, args.root, windows[i::len(uuids)], args.batch_size)
+        futures = [pool.submit(worker, uuid, args.root, windows[i::len(uuids)], args.batch_size, args.router_weights)
                    for i, uuid in enumerate(uuids)]
         partials = [future.result() for future in futures]
     tokens = sum(map(len, windows))
     report = dict(batch_size=args.batch_size, documents=documents, tokens=tokens, window_size=args.window, windows=len(windows), models={})
     for name, cfg in configs.items():
-        counts = sum(part[name] for part in partials)
+        counts = sum(part[name]["counts"] for part in partials)
         k = cfg["num_experts_per_tok"]
         report["models"][name] = dict(top_k=k, shared_tokens_per_expert_per_moe_layer=tokens,
                                      layers={str(i): summarize(row, tokens, k)
                                              for i, row in enumerate(counts, cfg["first_k_dense_replace"])})
+        if args.router_weights:
+            model_stats = report["models"][name]
+            model_stats["routed_scaling_factor"] = cfg["routed_scaling_factor"]
+            mass = sum(part[name]["mass"] for part in partials)
+            squares = sum(part[name]["squares"] for part in partials)
+            zeros = sum(part[name]["zero"] for part in partials)
+            for row, (layer, data) in enumerate(model_stats["layers"].items()):
+                count = counts[row]
+                mean = mass[row] / np.maximum(count, 1)
+                variance = squares[row] / np.maximum(count, 1) - mean**2
+                data.update(mean_when_selected=[v if c else None for v, c in zip(mean, count)],
+                            std_when_selected=[float(max(v, 0)**0.5) if c else None
+                                               for v, c in zip(variance, count)],
+                            mean_per_token=(mass[row] / tokens).tolist(),
+                            zero_mass_tokens=int(zeros[row]),
+                            example=partials[0][name]["examples"][int(layer)])
+            report["example_document"] = next(d["file"] for d in documents if d["tokens"])
     print(json.dumps(report, ensure_ascii=False, allow_nan=False))
 
 
