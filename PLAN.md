@@ -37,7 +37,7 @@ Warunkiem skalowania na cały model jest poprawny test równoważności i odzysk
 
 Początkowy budżet danych to 2 mln tokenów do dopasowania, 250 tys. do wyboru wariantów i 500 tys. do końcowej oceny. Usuwamy bliskie duplikaty i dzielimy korpus po dokumentach. Oba modele otrzymują identyczne identyfikatory tokenów, granice dokumentów i pozycje. Uwzględniamy dłuższe konteksty. Jeżeli korpus reprezentuje polszczyznę ogólną, dialog i tekst techniczny, raportujemy również każdą domenę osobno.
 
-Modele uruchamiamy kolejno na jednej karcie. Akumulujemy statystyki strumieniowo i zapisujemy pełne wektory tylko dla ustalonej próbki pozycji. Dla attention próbkujemy pozycje zapytań, zachowując ich pełne rozkłady po wcześniejszych tokenach. Zapisujemy manifest dokumentów, pozycji, podziałów i ziaren losowych, aby oba przebiegi i późniejsze powtórzenia używały właściwych par.
+Każdy proces roboczy uruchamia modele kolejno na swojej karcie. Akumulujemy statystyki strumieniowo i zapisujemy pełne wektory tylko dla ustalonej próbki pozycji. Dla attention próbkujemy pozycje zapytań, zachowując ich pełne rozkłady po wcześniejszych tokenach. Zapisujemy manifest dokumentów, pozycji, podziałów i ziaren losowych, aby oba przebiegi i późniejsze powtórzenia używały właściwych par.
 
 ## 3. Globalna geometria strumienia rezydualnego
 
@@ -75,7 +75,22 @@ W każdej sparowanej parze ekspertów porównujemy aktywacje SiLU(gate(x)) · up
 
 Rezultatem są mapy z jednoznacznym kierunkiem alfa → Baza, skrypt stosujący transformacje do checkpointu oraz raport per warstwa. Raport oddzielnie przedstawia jakość geometrycznego dopasowania do Bazy i dokładność zachowania funkcji alfy.
 
-## Budżet na jednej RTX 3090 Ti
+## Sprzęt i uruchamianie pomiarów
+
+| Host | Sprzęt | Przeznaczenie |
+|---|---|---|
+| machina | 1 × RTX 5080 (Blackwell) | Implementacja, testy i pilot w trybie jednokartowym. |
+| rigga | 8 × RTX 3090 Ti (Ampere) | Pomiary po zakończeniu bieżącego treningu. Do naprawy fizycznej GPU 0 używamy wyłącznie kart o indeksach 1–7 według nvidia-smi. |
+
+Kod pomiarowy ma obsługiwać od 1 do 8 udostępnionych kart. Na rigdze launcher odczyta UUID zdrowych kart według indeksów nvidia-smi i przekaże wybraną listę przez CUDA_VISIBLE_DEVICES przed inicjalizacją CUDA. Lokalny indeks cuda:0 oznacza wtedy pierwszą udostępnioną kartę. Pełny przebieg ośmiokartowy na rigdze będzie możliwy po naprawie GPU 0.
+
+Dzielimy manifest dokumentów na rozłączne części, po jednej na proces i kartę. Każdy proces musi mieścić pojedynczy checkpoint i własną partię na jednej karcie. Rozmiar partii dobieramy do pamięci urządzenia. Agregujemy sumy i liczby obserwacji ze wszystkich części przed normalizacją i rozwiązaniem przypisań. Zapewnia to tę samą definicję pomiaru przy jednej, siedmiu i ośmiu kartach.
+
+Podstawowa ścieżka używa operacji PyTorch dostępnych na Ampere i Blackwell. Warianty przyspieszone mogą być wybierane po sprawdzeniu obsługi urządzenia. Na stałym małym manifeście porównamy liczbę i identyfikatory pozycji, statystyki, mapy oraz błąd logitów dla jednej RTX 5080, jednej RTX 3090 Ti i wielu RTX 3090 Ti. Różnice numeryczne ocenimy względem tolerancji wyznaczonej w pilocie. Testy na rigdze czekają na jej zwolnienie.
+
+## Budżet w GPU-h RTX 3090 Ti
+
+Czas kart sumujemy. Godzina pracy siedmiu kart kosztuje 7 GPU-h. Czas na RTX 5080 zapisujemy osobno. Do przeliczenia na ekwiwalent RTX 3090 Ti użyjemy przepustowości tego samego etapu na obu maszynach po wykonaniu pilota.
 
 | Etap | Maks. GPU-h |
 |---|---:|
