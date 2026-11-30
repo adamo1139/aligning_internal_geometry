@@ -16,6 +16,7 @@ from scipy.optimize import linear_sum_assignment
 
 MODELS = ("Poziomka-Baza-2026-09-05", "poziomka_5_2309_4_iter35200-alpha")
 REPAIRED_MODELS = (MODELS[0] + "-routing-fixed", MODELS[1] + "-router-repaired")
+MIDTRAIN_MODEL = "Poziomka-Baza-Midtrain2B-2026-11-30"
 COMPONENTS = ("dense", "router", "expert", "shared")
 
 
@@ -59,10 +60,11 @@ def standardized(x):
     return F.normalize(x - x.mean(dim=0), dim=0)
 
 
-def routing(scores, config, group_score_k=2):
+def routing(scores, config, *, legacy_top_two=False):
     import torch
     groups = config["n_group"]
     grouped = scores.reshape(len(scores), groups, -1)
+    group_score_k = 2 if legacy_top_two else config["num_experts_per_tok"] // config["topk_group"]
     group_scores = grouped.topk(group_score_k).values.sum(dim=-1)
     group_k = config["topk_group"]
     group_order = group_scores.sort(descending=True).values
@@ -124,11 +126,9 @@ def pilot_task(directory, component, device, args):
             a = F.linear(x * gamma, w).sigmoid() + bias
             b = F.linear(x_rot, ((w * gamma) @ rotation)[perm]).sigmoid() + bias[perm]
             perm_device = torch.as_tensor(perm, device=device)
-            group_score_k = 2
-            if directory.name == REPAIRED_MODELS[0]:
-                group_score_k = cfg["num_experts_per_tok"] // cfg["topk_group"]
-            original, tied_groups, tied_experts = routing(a, cfg, group_score_k)
-            transformed_ids, _, _ = routing(b, cfg, group_score_k)
+            legacy = directory.name == MODELS[0]
+            original, tied_groups, tied_experts = routing(a, cfg, legacy_top_two=legacy)
+            transformed_ids, _, _ = routing(b, cfg, legacy_top_two=legacy)
             active_a = original.sort().values
             active_b = perm_device[transformed_ids].sort().values
             diagnostics = dict(weight_abs_max=w.abs().max().item(),
@@ -185,7 +185,7 @@ def main():
     devices = parser.add_mutually_exclusive_group(required=True)
     devices.add_argument("--gpus", type=int, nargs="+", metavar="N", help="Physical nvidia-smi indices")
     devices.add_argument("--cpu", action="store_true")
-    parser.add_argument("--model", choices=MODELS + REPAIRED_MODELS, help="Default: run both checkpoints")
+    parser.add_argument("--model", choices=MODELS + REPAIRED_MODELS + (MIDTRAIN_MODEL,), help="Default: run both checkpoints")
     parser.add_argument("--repaired", action="store_true", help="Use the repaired checkpoint pair")
     parser.add_argument("--fit", type=int, default=256)
     parser.add_argument("--heldout", type=int, default=128)

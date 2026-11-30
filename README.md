@@ -108,3 +108,20 @@ Kontrole komponentów w FP32 na CPU odzyskały wszystkie zasadzone permutacje w 
 python expert_load.py /sciezka/do/modeli /tmp/pl1000/*.txt --gpus 0 --one-full-window --batch-size 4 --score-text --router-weights --repaired > repaired.json
 python expert_load.py /sciezka/do/modeli /tmp/pl1000/*.txt --gpus 0 --one-full-window --batch-size 4 --score-text > original.json
 ```
+
+## Baza po mid-trainie 2B
+
+Na RTX 5080 oceniliśmy lokalny eksport Poziomka-Baza-Midtrain2B-2026-11-30 względem Bazy routing-fixed na tej samej próbce 1000 polskojęzycznych odpowiedzi. Zgodność potwierdzono skrótami okien i identycznym plikiem tokenizer.json. Każdy dokument wniósł 512 pozycji routingu i 511 przewidywań następnego tokenu. Oba eksporty w BF16 wybierają 2 z 8 grup po 16 ekspertów. Na wejściu kontrolnym natywny kod obu wybrał grupy 1 i 2. Pierwotny eksport liczący wynik z dwóch najlepszych ekspertów wybrał grupy 0 i 1.
+
+| Miara | Baza routing-fixed | Midtrain2B |
+|---|---:|---:|
+| Średnia NLL | 2,19658 | 1,98634 |
+| Perplexity | 8,9942 | 7,2888 |
+| CV liczby przypisań, średnia po warstwach | 1,489 | 0,451 |
+| Liczba aktywnych grup w warstwie, min–max | 5–8 | 8–8 |
+
+Strata spadła na 828 z 1000 dokumentów. Średnia zmiana NLL wyniosła −0,21024 nata na token, a 95% przedział z 5000 sparowanych prób bootstrapowych po dokumentach z ziarnem 37 to [−0,22547; −0,19508]. We wszystkich 15 warstwach zmalał współczynnik zmienności obciążenia. Porównanie obejmuje cały checkpoint po treningu, w tym zmianę rope_theta z 84 000 na 640 000. Próbka sprawdza konteksty o długości 512 tokenów. [Dane pomiarowe](results/midtrain2b_pl1000.json) · [Rozkład wyboru grup](results/midtrain2b_groups.png)
+
+```bash
+python expert_load.py /sciezka/do/modeli /tmp/pl1000/*.txt --model Poziomka-Baza-Midtrain2B-2026-11-30 --gpus 0 --batch-size 4 --one-full-window --score-text --router-weights > midtrain2b.json
+```

@@ -125,9 +125,13 @@ def main():
                         help="Require every input file to encode to exactly one full window")
     parser.add_argument("--router-weights", action="store_true", help="Measure the native post-scaling routing coefficients")
     parser.add_argument("--score-text", action="store_true", help="Score next tokens within each window")
-    parser.add_argument("--repaired", action="store_true", help="Use the repaired checkpoint pair")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--model", help="Evaluate a single checkpoint directory under root")
+    selection.add_argument("--repaired", action="store_true", help="Use the repaired checkpoint pair")
     args = parser.parse_args()
     models = REPAIRED_MODELS if args.repaired else MODELS
+    if args.model:
+        models = (args.model,)
     if args.batch_size < 1:
         parser.error("Batch size must be positive")
     configs = {name: json.loads((args.root / name / "config.json").read_text()) for name in models}
@@ -136,7 +140,7 @@ def main():
     if not 1 <= len(args.gpus) <= 8:
         parser.error("Select 1 to 8 GPUs")
     tokenizers = [args.root / name / "tokenizer.json" for name in models]
-    if tokenizers[0].read_bytes() != tokenizers[1].read_bytes():
+    if any(t.read_bytes() != tokenizers[0].read_bytes() for t in tokenizers[1:]):
         raise ValueError("Paired input requires identical tokenizers")
     tokenizer = Tokenizer.from_file(str(tokenizers[0]))
     windows, documents = [], []
